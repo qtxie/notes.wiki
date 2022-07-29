@@ -579,7 +579,7 @@ make port! [
 
 A scheme can support both synchronous and asynchronous mode, or one of the modes. You can use `port/spec/async?` to check which mode the port was opened.
 
-This is a skeleton for creating an async HTTP scheme.
+This is a skeleton for creating an async HTTP scheme. Creating a sync HTTP scheme should be much easier.
 
 [source,tabsize=4]
 ----
