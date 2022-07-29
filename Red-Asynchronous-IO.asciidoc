@@ -152,7 +152,16 @@ close tp
 
 The async port in Red is a https://en.wikipedia.org/wiki/Asynchronous_I/O#Completion_queues/ports[completion port]. That is, the user get notification when reading or writing to/from the resource is complete.
 
-Use `open/async` to create an asynchronous port.
+[WARNING]
+====
+When using `insert` or `write`, don't modify the data before the write is done.
+====
+
+Use `open/async target` to create an asynchronous port.
+
+----
+?? `open/async target :handler`, it's more concise. Is it better? ??
+----
 
 [NOTE]
 ====
@@ -555,6 +564,9 @@ ARGUMENTS:
 Not all port actions can be used on all port schemes. For example, the rename action has no purpose when used on a sound port scheme. 
 ====
 
+=== Making a port
+
+TBD
 
 === Adding a new scheme
 
