@@ -137,6 +137,8 @@ Ports can be synchronous or asynchronous. A port may support both modes, or one 
 
 All the port actions are synchronous on this mode. `open` create a synchronous port by default.
 
+The usage of a synchronous port is pretty much the same as in Rebol 2.
+
 [source,tabsize=4]
 ----
 fp: open %file.txt
