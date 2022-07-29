@@ -1,0 +1,979 @@
+Red Asynchronous I/O
+====================
+ifdef::env-github[]
+:tip-caption: :bulb:
+:note-caption: :information_source:
+:important-caption: :heavy_exclamation_mark:
+:caution-caption: :fire:
+:warning-caption: :warning:
+endif::[]
+:toc:
+:toc-placement!:
+
+[NOTE]
+====
+This is a proposal. Not yet fully implemented.
+====
+
+toc::[]
+
+== Introduction
+
+Two purposes in this proposal.
+
+1. It proposes an asynchronous model which is built around `event!`, `face!` and `port!`, using an https://en.wikipedia.org/wiki/Event-driven_programming[event-driven programming] style.
+
+2. It defines the spec of port!.
+
+To get an idea of event-driven programming, Let's see how we write a GUI program using face.
+
+Generally three steps.
+
+1. Create faces.
+2. Setup event handlers for the faces.
+3. Launch the event loop.
+
+[source,tabsize=4]
+----
+;; Create a face
+win: make face! [
+	type: 'window text: "Red View" size: 300x300
+]
+
+;; setup event handlers
+win/actors: object [
+	on-close: func [face [object!] event [event!]][
+		print "Closing window"
+		system/view/platform/exit-event-loop
+	]
+	on-moving: func [face [object!] event [event!]][
+		print "Moving window" 
+	]
+]
+
+;; show it on the screen
+show win
+
+;; launch the event loop
+do-events
+----
+
+Now asynchronous I/O using port. Generally three steps.
+
+1. Open ports.
+2. Setup event handler for the ports.
+3. Launch the event loop.
+
+[source,tabsize=4]
+----
+print "Ping pong client"
+
+;; 1. open an async port
+client: open/async tcp://127.0.0.1:8083
+
+;; 2. setup event handler
+client/awake: func [port event] [
+    switch event/type [
+        connect [write port "ping!"]
+        wrote [
+            print "Client sent ping to server"
+            read port
+        ]
+        read [
+            print ["Server said:" to-string port/data]
+            close port  ;-- close itself
+		    system/view/platform/exit-event-loop
+        ]
+    ]
+]
+
+;; 3. launch the event loop
+do-events
+----
+
+[TIP]
+====
+The `do-events` event loop is able to handle both GUI events and I/O events. Face! combine with port! provides a way to write frozen-free GUI application.
+====
+
+[TIP]
+====
+VID is layer built on face! which provides an Easy-To-Use interface for GUI application. The GUI program above can be written in VID in 5 lines of code!
+
+[source,tabsize=4]
+----
+view [
+	size 300x300 title "Red View"
+	on-close [print "Closing window"]
+	on-moving [print "Moving window"]
+]
+----
+====
+
+
+== Event!
+
+Event can be generated either by external sources or by the users. For example, mouse clicks, key presses or connection of a TCP port, those are external events. `make event! [key-down #"A"]`, `make event! [click 100x100]`, those are user made events.
+
+=== Making an event
+
+[source,tabsize=4]
+----
+make event! [event-name data]
+
+evt: make event! [key-down #"A"]
+evt/data    ;-- #"A"
+
+evt: make event! [click 100x100]
+evt/data    ;-- 100x100
+----
+
+
+== Port!
+
+Ports can be synchronous or asynchronous. A port may support both modes, or one of them. You indicate which mode to be used when you `open` it the first time. If the mode requested doesn't support by a port, an error is thrown.
+
+=== Synchronous port
+
+All the port actions are synchronous on this mode. `open` create a synchronous port by default.
+
+[source,tabsize=4]
+----
+fp: open %file.txt
+print copy fp
+a: find fp "famine"
+print copy/part a find a newline
+close tp
+----
+
+=== Asynchronous port
+
+The async port in Red is a https://en.wikipedia.org/wiki/Asynchronous_I/O#Completion_queues/ports[completion port]. That is, the user get notification when reading or writing to/from the resource is complete.
+
+Use `open/async` to create an asynchronous port.
+
+[NOTE]
+====
+Only *_one_* operation on port each time. That means you should not perform one action before the previous one be complete. The following code doesn't work.
+
+----
+port: open/async tls://www.red-lang.org
+insert port some-data
+insert port some-other-data  ;@@ error
+wait port
+----
+
+====
+
+=== Waiting on Ports
+
+Besides `do-events`, you can use `wait` to launch the event loop.
+
+Waiting on a single port or a block of ports. `wait` will return either when *no pending actions on the ports* or *timeout*. `wait` returns `none` if timeout occured. Otherwise returns the ports. This is useful if you want to simulate synchronous action on an asynchronous port.
+
+[source,tabsize=4]
+----
+port: open/async tls://www.red-lang.org
+insert port some-data
+;; waiting on port until the `insert` is done
+wait port
+
+copy port
+;; timeout in 10 seconds if the `copy` isn't complete 
+if wait [port 10] [
+    ;; copy is done
+    probe port/data
+]
+
+close port
+----
+
+Passing an integer to `wait`, `wait` will return either when *received an event* or *timeout*.
+
+[source,tabsize=4]
+----
+port1: open/async tcp://online-data1.com
+port2: open/async tcp://online-data2.com
+copy port1
+copy port2
+
+forever [
+   wait 1
+   if all [port1/data port2/data][break]
+]
+----
+
+=== Port scheme
+A scheme specifies a type of port. A port is an active instance of a scheme. Users can define their own schemes or modify the existing schemes. Schemes can be defined in Red level as well as in R/S level.
+
+=== Port structure
+
+[source,tabsize=4]
+----
+make port! [
+    spec:       ; published specification of the port
+    actor:      ; port action handler
+    awake:      ; port awake function (event handler)
+    state:      ; internal state values (private)
+    data:       ; data buffer (usually binary or block)
+    source:     ; source port (usually a low-level port, e.g. TCP port)
+    extra:      ; extra field for user-defined data
+        none
+]
+----
+
+spec::
+
+    is the object used to define the port. It holds the scheme name and other fields, such as the host for network ports. The format of the spec object depends on the scheme of the port.
+
+actor::
+
+    an object that contains port actions. Normally, it is the same as that of the scheme, but it can be unique to a specific port. This can be a handle in the case of native port schemes.
+
+awake::
+
+    a callback function called when new events arrive for the port.
+
+state::
+
+    private state data. This is an object or a block, or a handle in the case of native port schemes. Scripts should not access the state! The format and definition of the state is allowed to change between versions.
+
+data::
+
+    a buffer that is used for the most common types of ports (those that transfer data).
+
+source::
+
+    a source port, the port actually do the requests. Used in higher level port, such as HTTP, which use a lower level port, such as TCP, to send requests.
+
+    ?? rename it to sub-port ??
+
+extra::
+
+    an extra field for user-defined data
+
+=== Port actions
+Actions on a port can be _synchronous_ or _asynchronous_.
+
+In general:
+
+    * Synchronous actions will not return until the requested function has completed.
+    * Asynchronous actions will return as soon as possible, even if the function is still being performed.
+    * All the actions on synchronous port are synchronous.
+
+[NOTE]
+====
+Some actions are synchronous, even when applied to an asynchronous port.
+====
+
+The actions defined for ports are: 
+
+make::
+make a new port object
+
++
+----
+USAGE:
+     MAKE type spec
+
+DESCRIPTION:
+     Returns a new value made from a spec for that value's type.
+     MAKE is an action! value.
+
+ARGUMENTS:
+     type         [any-type!] "The datatype, an example or prototype value."
+     spec         [any-type!] "The specification of the new value."
+
+RETURNS:
+     Returns the specified datatype.
+     [any-type!]
+----
+
+open::
+initialize external operations
+
++
+----
+USAGE:
+     OPEN port
+
+DESCRIPTION:
+     Opens a port; makes a new port from a specification if necessary.
+     OPEN is an action! value.
+
+ARGUMENTS:
+     port         [port! file! url! block!]
+
+REFINEMENTS:
+     /new         => Create new file - if it exists, deletes it.
+     /read        => Open for read access.
+     /write       => Open for write access.
+     /seek        => Optimize for random access.
+     /async       => Open for asynchronous IO.
+     /allow       => Specificies right access attributes.
+        access       [block!]
+----
+
+close::
+conclude external operations
+
++
+----
+USAGE:
+     CLOSE port
+
+DESCRIPTION:
+     Closes a port.
+     CLOSE is an action! value.
+
+ARGUMENTS:
+     port         [port!]
+----
+
+insert::
+transfer data to the port
+
++
+----
+USAGE:
+     INSERT series value
+
+DESCRIPTION:
+     Inserts value(s) at series index; returns series past the insertion.
+     INSERT is an action! value.
+
+ARGUMENTS:
+     series       [series! port! bitset!]
+     value        [any-type!]
+
+REFINEMENTS:
+     /part        => Limit the number of values inserted.
+        length       [number! series!]
+     /only        => Insert block types as single values (overrides /part).
+     /dup         => Duplicate the inserted values.
+        count        [integer!]
+
+RETURNS:
+     [series! port! bitset!]
+----
+
+write::
+transfer data to the port
+
++
+----
+USAGE:
+     WRITE destination data
+
+DESCRIPTION:
+     Writes to a file, URL, or other port.
+     WRITE is an action! value.
+
+ARGUMENTS:
+     destination  [file! url! port!]
+     data         [any-type!]
+
+REFINEMENTS:
+     /binary      => Preserves contents exactly.
+     /lines       => Write each value in a block as a separate line.
+     /info        =>
+     /append      => Write data at end of file.
+     /part        => Partial write a given number of units.
+        length       [number!]
+     /seek        => Write at a specific position.
+        index        [number!]
+     /allow       => Specifies protection attributes.
+        access       [block!]
+     /as          => Write with the specified encoding, default is 'UTF-8.
+        encoding     [word!]
+----
+
++
+[NOTE]
+====
+`write` is usually based on `insert`, provides more features than `insert`.
+====
+
+copy::
+transfer data from the port
+
++
+----
+USAGE:
+     COPY value
+
+DESCRIPTION:
+     Returns a copy of a non-scalar value.
+     COPY is an action! value.
+
+ARGUMENTS:
+     value        [series! any-object! bitset! map! IPv6!]
+
+REFINEMENTS:
+     /part        => Limit the length of the result.
+        length       [number! series! pair!]
+     /deep        => Copy nested values.
+     /types       => Copy only specific types of non-scalar values.
+        kind         [datatype!]
+
+RETURNS:
+     [series! any-object! bitset! map!]
+----
+
+read::
+transfer data from the port
+
++
+----
+USAGE:
+     READ source
+
+DESCRIPTION:
+     Reads from a file, URL, or other port.
+     READ is an action! value.
+
+ARGUMENTS:
+     source       [file! url! port!]
+
+REFINEMENTS:
+     /part        => Partial read a given number of units (source relative).
+        length       [number!]
+     /seek        => Read from a specific position (source relative).
+        index        [number!]
+     /binary      => Preserves contents exactly.
+     /lines       => Convert to block of strings.
+     /info        =>
+     /as          => Read with the specified encoding, default is 'UTF-8.
+        encoding     [word!]
+----
+
++
+[NOTE]
+====
+`read` is usually based on `copy`, provides more features than `copy`.
+====
+
+query::
+get information about the port
+
++
+----
+USAGE:
+     QUERY target info
+
+DESCRIPTION:
+     Returns information about a file.
+     QUERY is an action! value.
+
+ARGUMENTS:
+     target       [file! port!]
+     info         [word! block!]
+----
+
++
+[NOTE]
+====
+`query` provides the same function as `get-modes` in Rebol 2.
+====
+
+update::
+update the port's state
+
++
+----
+USAGE:
+     UPDATE port states
+
+DESCRIPTION:
+     Updates external and internal states.
+     UPDATE is an action! value.
+
+ARGUMENTS:
+     port         [port!]
+     states       [block!]
+----
+
++
+[NOTE]
+====
+`update` provides the same function as `set-modes` in Rebol 2.
+====
+
+create::
+create an external object of port type
+
++
+----
+USAGE:
+     CREATE port
+
+DESCRIPTION:
+     Send port a create request.
+     CREATE is an action! value.
+
+ARGUMENTS:
+     port         [port! file! url! block!]
+----
+
+delete::
+delete an external object of port type
+
++
+----
+USAGE:
+     DELETE file
+
+DESCRIPTION:
+     Deletes the specified file or empty folder.
+     DELETE is an action! value.
+
+ARGUMENTS:
+     file         [file! port!]
+----
+
+rename::
+rename an external object of port type
+
++
+----
+USAGE:
+     RENAME from to
+
+DESCRIPTION:
+     Rename a file.
+     RENAME is an action! value.
+
+ARGUMENTS:
+     from         [port! file! url!]
+     to           [port! file! url!]
+----
+
+[NOTE]
+====
+Not all port actions can be used on all port schemes. For example, the rename action has no purpose when used on a sound port scheme. 
+====
+
+
+=== Adding a new scheme
+
+There are some rules to follow when adding a new scheme in Red level. First, let's recap the port! structure.
+
+----
+make port! [
+    spec:       ; published specification of the port
+    actor:      ; port action handler (object! or handle!)
+    awake:      ; port awake function (event handler)
+    state:      ; internal state values (private)
+    data:       ; data buffer (usually binary or block)
+    source:     ; source port (usually a low-level port, e.g. TCP port)
+    extra:      ; extra field for user-defined data
+        none
+]
+----
+
+* Put all the states used by the scheme in the `state` block or object.
+* Set the low-level port used by the scheme to `source` field, `wait` rely on it to work properly.
+* `extra` and `awake` are used by the users, don't overwrite them.
+
+A scheme can support both synchronous and asynchronous mode, or one of the modes. You can use `port/spec/async?` to check which mode the port was opened.
+
+This is a skeleton for creating an async HTTP scheme.
+
+[source,tabsize=4]
+----
+http-proto: context [
+
+	init-port: func [port /local scheme request subport url] [
+		request: init-request port/spec
+		scheme: select [https tls http tcp] port/spec/scheme
+        url: to url! rejoin [
+			scheme "://" port/spec/host #":" request/port
+		]
+        subport: open/async url
+		subport/awake: :awake-func
+		subport/extra: compose [
+			spec: (port/spec)
+			request: (request)
+			response: (init-response)
+			header: #[none]
+			data: #[none]
+			mark: #[none]
+			parent: (port)
+			count: 0 ; NOTE: This can be replaced by a switch but let’s leave it for now
+			state: response-line
+			parser: (make header-parser [])
+		]
+
+        port/source: subport
+		port/state: compose [
+            action: #[none]
+			subport: (subport)
+			request: (request)
+			response: #[none]
+			timeout: 0:0:10
+		]
+	]
+
+	awake-func: func [
+		port event
+		/local data mark extra parser header request response parent
+	] [
+		extra: port/extra
+        parent: extra/parent
+		data: extra/data
+		parser: extra/parser
+		header: extra/response/header
+		response: extra/response
+
+		switch event/type [
+			connect [
+                ;; call user's awake handler
+                ;; if the user returns his own request, we use it
+                ;; otherwise we make a request if returns `none`
+                unless request: parent/awake parent make event! [connect none] [
+                    request: make-request extra/request
+                ]
+				extra/request: request
+			]
+			read [
+				append data port/data
+				extra/mark: any [extra/mark data]
+				if extra/state = 'response-line [
+				; on first read event, parse response line
+					mark: parse-response-line extra/response data
+					remove/part data mark
+					extra/state: 'headers
+				]
+				if extra/state = 'headers [
+				; parse available headers
+					until [
+						parser/mark: data
+						ret: parse data parser/header-rule
+						remove/part data parser/mark
+						equal? parser/mark data
+					]
+					if find/match data #{0D0A} [
+						take/part data 2
+
+                        ;; get all the headers, send an event
+                        parent/data: header
+                        parent/awake parent make event! [header header]
+
+						extra/state: 'content
+					]
+				]
+				if extra/state = 'content [
+					if chunked? header [
+						extra/mark: decode-chunked extra/mark
+					]
+				]
+				port/extra/count: port/extra/count + 1
+				copy port
+			]
+			wrote [
+				copy port
+			]
+			close [
+				if header/Content-Encoding [
+					data: decompress data header/Content-Encoding
+				]
+				extra/response/data: data
+				extra/response: decode-data extra/response
+				parent/extra/response: extra/response
+				parent/data: extra/response/data
+
+                ;; insert or copy is done, send the event
+                parent/awake parent make event! [parent/state/action extra/response]
+			]
+		]
+	]
+
+	scheme: context [
+		open: func [port] [
+            unless port/spec/async? [
+                ;; this port is async only
+                ;; throw error
+            ]
+			http-proto/init-port port
+		]
+
+		copy: func [port] [
+            port/state/action: 'read
+            insert port/source port/source/extra/request
+		]
+
+		insert: func [port data /local request] [
+            port/state/action: 'wrote
+			request: http-proto/parse-request port/state/request data
+            insert port/source make-request request
+		]
+
+		close: func [port] [
+			close port/source
+            port/state: none
+		]
+	]
+]
+
+register-scheme make system/standard/scheme [
+	name: 'HTTP
+	title: "HTTP scheme"
+	actor: http-proto/scheme
+]
+
+----
+
+The usage of this HTTP scheme is the same as the built-in schemes.
+
+[source,tabsize=4]
+----
+urls: [
+    http://www.red-lang.org
+    http://doc.red-lang.org
+    http://static.red-lang.org
+]
+
+site-cnt: length? urls
+
+foreach url urls [
+    site: open/async url
+    site/awake: func [port event] [
+        switch event/type [
+            connect [
+                copy port   ;-- read the site
+            ]
+            header [   
+                ;-- we got the header
+                ;-- port/data is the header object
+                probe port/data
+            ]
+            read [
+                ;-- copy is done
+                ;-- port/data is the site content
+                probe port/data
+
+                site-cnt: site-cnt - 1
+                if zero? site-cnt [
+                    system/view/platform/exit-event-loop
+                ]
+            ]
+        ]
+    ]
+]
+
+do-events
+----
+
+
+== Examples
+
+=== [GUI] Copy file
+
+Using file port to copy file.
+
+image::https://user-images.githubusercontent.com/1673525/157180930-434adb99-2d1a-4514-b38f-94acecb7baf3.png[Copy file GUI]
+
+[source,tabsize=4]
+----
+Red [
+    title: "Copy File"
+    Needs: View
+]
+
+file-src: none
+file-dst: none
+port-src: none
+port-dst: none
+
+total-size: 0.0
+read-cnt: 0.0
+amount: 0.0
+
+select-src: func [face event][
+    if file-src: request-file [
+        f1/text: to-local-file file-src
+        total-size: to float! size? file-src
+        file-src: rejoin [file:// file-src]
+    ]
+]
+
+select-dst: func [face event][
+    if file-dst: request-file/save [
+        f2/text: to-local-file file-dst
+        file-dst: rejoin [file:// file-dst]
+    ]
+]
+
+view [
+    text "Source File: " f1: field 300 button "Select" :select-src return
+    text "Destination: " f2: field 300 button "Select" :select-dst return
+    base 160.160.160 460x1 return
+    bar: progress hidden 390x23 button "Copy" [
+        if any [not file-src not file-dst][exit]
+        bar/data: 0.0
+        read-cnt: 0.0
+        amount: 0.0
+        port-dst: open/async/write/new file-dst
+        port-src: open/async file-src
+        port-src/awake: func [port event][
+            switch event/type [
+                connect [copy port]
+                read [
+                    read-cnt: read-cnt + length? port/data
+                    insert port-dst port/data
+                ]
+                end-of-file [
+                    close port
+                    close port-dst
+                    bar/visible?: no
+                ]
+            ]
+        ]
+        port-dst/awake: func [port event /local n][
+            if event/type = 'wrote [
+                n: read-cnt / total-size
+                if n - amount >= 0.005 [
+                    bar/data: n    ;-- set progress bar
+                    amount: n
+                ]
+                copy port-src
+            ]
+        ]
+        bar/visible?: yes
+    ]
+]
+----
+
+=== TLS Ping Pong
+
+A server and a client that send a small message back and forth by using TLS port.
+
+Pong Server
+
+[source,tabsize=4]
+----
+Red []
+
+cert: {
+-----BEGIN CERTIFICATE-----
+MIICqTCCAk6gAwIBAgIIAlPHPJeDDOcwCgYIKoZIzj0EAwIwgYQxCzAJBgNVBAYT
+AkNOMRUwEwYDVQQKEwxiaXRiZWdpbi5jb20xHTAbBgNVBAsTFGJpdGJlZ2luIHRl
+c3QgY2EgZWNjMRwwGgYDVQQDExNlY2MuY2EuYml0YmVnaW4uY29tMSEwHwYJKoZI
+hvcNAQkBDBJiaXRiZWdpbkBnbWFpbC5jb20wHhcNMjAwNzI5MTAxODI1WhcNMjEw
+NzI5MTAxODI1WjCBgzELMAkGA1UEBhMCQ04xFTATBgNVBAoTDGJpdGJlZ2luLmNv
+bTEaMBgGA1UECxMRYml0YmVnaW4gdGVzdCBlY2MxHjAcBgNVBAMTFWVjYy50ZXN0
+LmJpdGJlZ2luLmNvbTEhMB8GCSqGSIb3DQEJAQwSYml0YmVnaW5AZ21haWwuY29t
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEdpVlebb9Ytkyh+S7jt9PU/3Wgoce
+n8ow6uGdkTXndztsdVRsa3xWoXZZNPoHyZTEX+OsRo8EKY59XsIadNpNmaOBqDCB
+pTAOBgNVHQ8BAf8EBAMCBaAwHQYDVR0lBBYwFAYIKwYBBQUHAwEGCCsGAQUFBwMC
+MB0GA1UdDgQWBBRwmvJWNz8OWyQFgksfTdZE7jXEYjAfBgNVHSMEGDAWgBRDtn96
+EtUZvjCPdDe7aKuFM4YPJDA0BgNVHREELTArghVlY2MudGVzdC5iaXRiZWdpbi5j
+b22BEmJpdGJlZ2luQGdtYWlsLmNvbTAKBggqhkjOPQQDAgNJADBGAiEApk0PGmEn
+M52Jj9AM4ADUdYIoITAgTb5ufXdMnTKK56wCIQD1fvB03WdEj5jtNTJ1dtNP36s/
+fyxJfdmh3D4m87j0lA==
+-----END CERTIFICATE-----
+}
+
+chain: {
+-----BEGIN CERTIFICATE-----
+MIICvDCCAmKgAwIBAgIIXTWd8+wMzG8wCgYIKoZIzj0EAwIwgYgxCzAJBgNVBAYT
+AkNOMRUwEwYDVQQKEwxiaXRiZWdpbi5jb20xHzAdBgNVBAsTFmJpdGJlZ2luIHRl
+c3QgZWNjIHJvb3QxHjAcBgNVBAMTFWVjYy5yb290LmJpdGJlZ2luLmNvbTEhMB8G
+CSqGSIb3DQEJAQwSYml0YmVnaW5AZ21haWwuY29tMB4XDTIwMDcyOTEwMTYwMVoX
+DTIxMDcyOTEwMTYwMVowgYQxCzAJBgNVBAYTAkNOMRUwEwYDVQQKEwxiaXRiZWdp
+bi5jb20xHTAbBgNVBAsTFGJpdGJlZ2luIHRlc3QgY2EgZWNjMRwwGgYDVQQDExNl
+Y2MuY2EuYml0YmVnaW4uY29tMSEwHwYJKoZIhvcNAQkBDBJiaXRiZWdpbkBnbWFp
+bC5jb20wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASW1UJm0UuBTkr3ZPd3W0CC
+LrDS7WU7UAvDxVvK9RC2buvU7sXnM57HBJVOZeC+QTbbufgGmUnI7RwNb7lrktSs
+o4G3MIG0MA4GA1UdDwEB/wQEAwIFoDAdBgNVHSUEFjAUBggrBgEFBQcDAQYIKwYB
+BQUHAwIwDwYDVR0TAQH/BAUwAwEB/zAdBgNVHQ4EFgQUQ7Z/ehLVGb4wj3Q3u2ir
+hTOGDyQwHwYDVR0jBBgwFoAUUtg1u5Mb9YcgyF8UwVWkXK17lLwwMgYDVR0RBCsw
+KYITZWNjLmNhLmJpdGJlZ2luLmNvbYESYml0YmVnaW5AZ21haWwuY29tMAoGCCqG
+SM49BAMCA0gAMEUCIGvs3zEAWlmGjDvzc5wCCsX/M4RoMmud+nqKVsKVnR65AiEA
+7gYFJIVIPt7a04oCb9LCvzYU6Fsp7YoJ5OgWYptO5Eo=
+-----END CERTIFICATE-----
+}
+
+key: {
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIO+S0fDqSIa59vOh+AJGtAYdmg87JujJb9cM5MjdzVQCoAoGCCqGSM49
+AwEHoUQDQgAEdpVlebb9Ytkyh+S7jt9PU/3Wgocen8ow6uGdkTXndztsdVRsa3xW
+oXZZNPoHyZTEX+OsRo8EKY59XsIadNpNmQ==
+-----END EC PRIVATE KEY-----
+}
+
+print "Ping pong server TLS"
+
+server: open tls://:8085
+
+update server compose [
+    certificate: (cert)
+    certificate-chain: (chain)
+    key: (key)
+    min-protocol: tls1.1
+    max-protocol: tls1.3
+]
+
+server/awake: func [port event /local client] [
+    if event/type = 'accept [
+        client: event/port
+        client/awake: func [port event] [
+            switch event/type [
+                read [
+                    print ["Client said:" to-string port/data]
+                    insert port "pong!"
+                ]
+                wrote [
+                    print "Server sent pong to client"
+                    copy port
+                ]
+            ]
+        ]
+        copy client
+    ]
+]
+
+do-events
+----
+
+Ping Client
+
+[source,tabsize=4]
+----
+Red []
+
+print "Ping pong client"
+
+ping-count: 0
+
+client: open tls://127.0.0.1:8085
+
+update client [
+    accept-invalid-cert: #[true]
+    disable-builtin-roots: #[false]
+    min-protocol: tls1.2
+    max-protocol: tls1.3
+    timeout: 3  ;-- timeout in 3 seconds
+]
+
+client/awake: func [port event] [
+    switch event/type [
+        connect [insert port "ping!"]
+        wrote [
+            print "Client sent ping to server"
+            copy port
+        ]
+        read [
+            print ["Server said:" to-string port/data]
+            ping-count: ping-count + 1
+            either ping-count > 50 [
+                close port  ;-- close itself
+            ][
+                insert port "ping!"
+            ]
+        ]
+    ]
+]
+
+do-events
+----
